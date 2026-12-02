@@ -1,4 +1,5 @@
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises"
+import { randomUUID } from "node:crypto"
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import type { Adapter } from "./adapters.ts"
@@ -112,9 +113,14 @@ export function createHost(
     },
     async save(gates) {
       await mkdir(directory, { recursive: true })
-      const temp = `${file}.${process.pid}.tmp`
-      await writeFile(temp, JSON.stringify({ version: 1, gates }), { mode: 0o600 })
-      await rename(temp, file)
+      const temp = `${file}.${randomUUID()}.tmp`
+      try {
+        await writeFile(temp, JSON.stringify({ version: 1, gates }), { mode: 0o600 })
+        await rename(temp, file)
+      } catch (error) {
+        await rm(temp, { force: true })
+        throw error
+      }
     },
     session,
     async children(id) {
