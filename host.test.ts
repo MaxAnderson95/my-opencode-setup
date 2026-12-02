@@ -123,6 +123,21 @@ it("fails closed on malformed persistent spending state", async () => {
   )
 })
 
+it("lets guard instances prune expired gates concurrently in one state directory", async () => {
+  const directory = await stateDir("overage-concurrent-")
+  const host = () => createHost(async (id) => ({ id }), adapters, noLog, { directory })
+  const active = { root: "active", provider: "openai", account: "account" }
+  await host().save([active, { ...active, root: "expired", reset: 1 }])
+
+  const guards = Array.from({ length: 16 }, () => new OverageGuard(host()))
+  const results = await Promise.allSettled(guards.map((guard) => guard.before("other")))
+  await Promise.allSettled(guards.map((guard) => guard.close()))
+  for (const result of results) {
+    if (result.status === "rejected") throw result.reason
+  }
+  assert.deepEqual(await host().load(), [active])
+})
+
 it("derives the current foreground server connection from OpenCode's process arguments", () => {
   assert.deepEqual(
     serverConnectionFromProcess(["serve", "--hostname=127.0.0.1", "--port=54968"], {
