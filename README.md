@@ -34,7 +34,6 @@ Each plugin is a self-contained package directory with its own `package.json`, e
 | [`overage-guard/`](plugins/overage-guard/README.md) | Pauses a session and its subagents when a subscription provider starts billing beyond the plan (Anthropic extra usage, OpenAI Codex credits) and asks, via a native question form, whether to wait for the reset, allow it until then, or stop. One adapter per provider. Multi-file (`lib/` + `bun test`). | Guards OAuth (subscription) connections only. State in `~/.local/state/opencode/overage-guard.json`; needs the managed OpenCode service to show the question. |
 | [`token-refresh/`](plugins/token-refresh/README.md) | Keeps every stored OAuth credential fresh, including inactive accounts, by resolving each one through core on a jittered two-minute schedule. Core does the actual refresh and persistence. | Logs to `~/.local/share/opencode/token-refresh.log`. |
 | `receipt-printer/` | Adds `receipt_printer_print`, which prints a list of blocks (text, left/right rows, rules, QR codes, feeds) on an Epson TM-T88V over USB and returns a text preview, and `receipt_printer_status`, which reports whether the printer is connected and its paper level. Built for todo lists, notes, and ticket or session summaries. | **macOS**; `uv`, Homebrew `libusb`, the printer on USB (`04b8:0202`). |
-| `todo/` | Restores the removed `todowrite` tool. Each call replaces the current session's task list. | State in `~/.local/share/opencode/todo/`. |
 
 ## TUI plugins
 
@@ -52,7 +51,6 @@ TUI packages export `./tui` alongside their server entrypoint. OpenCode advertis
 | `session-delete/` | `/delete` slash command (and `Session > Delete session` in the palette) that deletes the session you're looking at, after a confirm that names it and counts its child sessions. | — |
 | `session-id-badge/` | Current session ID in the TUI sidebar and the model's system context. | — |
 | `session-resume/` | Extends `/resume` to accept a session ID while preserving the native session picker when no ID is supplied. | — |
-| `todo/` | Shows the current session's todo list in the sidebar, in the old Todo section. | — |
 
 ## Skills
 
