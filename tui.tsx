@@ -2,6 +2,13 @@
 import { Plugin } from "@opencode/plugin/tui"
 import { For, Show, createMemo, createSignal } from "solid-js"
 
+/** Accounts the session-account plugin pinned this thread to, stored on the root session by integration ID. */
+function pins(context: Plugin.Context, sessionID: string): Record<string, unknown> {
+  const root = context.data.session.get(context.data.session.root(sessionID))
+  const value = root?.metadata?.sessionAccount
+  return value && typeof value === "object" ? { ...value } : {}
+}
+
 export default Plugin.define({
   id: "active-provider-account",
   setup(context) {
@@ -22,14 +29,16 @@ export default Plugin.define({
 
     const release = context.ui.slot({
       prepend: "sidebar.content",
-      render: () => {
+      render: (input) => {
         const accounts = createMemo(() => {
           revision()
+          const pinned = pins(context, input.sessionID)
           return (context.data.location.integration.list(location) ?? []).flatMap((integration) => {
             const credentials = integration.connections.filter((connection) => connection.type === "credential")
             if (credentials.length < 2) return []
-            const active = credentials[0]
-            return active ? [`${integration.name} · ${active.label}`] : []
+            const own = credentials.find((credential) => credential.id === pinned[integration.id])
+            const shown = own ?? credentials[0]
+            return shown ? [`${integration.name} · ${shown.label}${own ? " (this thread)" : ""}`] : []
           })
         })
 
