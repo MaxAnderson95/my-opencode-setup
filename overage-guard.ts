@@ -24,11 +24,27 @@ const log = (line: string) => {
 }
 
 type Context = Parameters<Plugin.Plugin["setup"]>[0]
+type Connection = Awaited<ReturnType<Context["integration"]["connection"]["active"]>>
+
+// The session-account plugin can pin a thread to another saved account. It is optional.
+const SessionAccount = {
+  id: "session-account",
+  methods: { connection: { input: { type: "object" }, output: {} } },
+  events: {},
+} as const
+
+async function connectionFor(ctx: Context, provider: string, sessionID: string): Promise<Connection> {
+  const pinned = await ctx
+    .rpc(SessionAccount)
+    .connection({ sessionID, integrationID: provider })
+    .catch(() => null)
+  return (pinned as Connection | null) ?? ctx.integration.connection.active(provider)
+}
 
 /** Subscription OAuth connections are guarded; API keys and environment credentials are not. */
-async function account(ctx: Context, provider: string): Promise<Account | undefined> {
+async function account(ctx: Context, provider: string, sessionID: string): Promise<Account | undefined> {
   try {
-    const connection = await ctx.integration.connection.active(provider)
+    const connection = await connectionFor(ctx, provider, sessionID)
     if (connection?.type !== "credential") return undefined
     const credential = await ctx.integration.connection.resolve(connection)
     return credential?.type === "oauth" ? { provider, id: connection.id } : undefined
@@ -60,7 +76,7 @@ export default Plugin.define({
         const adapter = byProvider.get(evt.model.providerID)
         const ticket = await guard.before(
           evt.sessionID,
-          adapter ? () => account(ctx, adapter.providerID) : undefined,
+          adapter ? () => account(ctx, adapter.providerID, evt.sessionID) : undefined,
           evt.request.signal,
         )
         if (!ticket.account) return
