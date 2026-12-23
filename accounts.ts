@@ -1,6 +1,5 @@
-import type { ConnectionInfo } from "@opencode/client"
 import type { Plugin } from "@opencode/plugin"
-import { METADATA_KEY, readPins, type CredentialConnection } from "./rpc.ts"
+import { canReplace, METADATA_KEY, readPins, type CredentialConnection } from "./rpc.ts"
 import type { Credential } from "./swap.ts"
 
 export type Context = Pick<Parameters<Plugin.Plugin["setup"]>[0], "integration" | "session">
@@ -51,10 +50,6 @@ export function createAccounts(ctx: Context): Accounts {
 
   const label = (connection: { type: string; label?: string; name?: string } | undefined) =>
     connection?.label ?? connection?.name ?? "none"
-
-  // Requests are built for the default account's kind of login, so only an account of the same kind can replace it.
-  const replaces = (account: CredentialConnection, active: ConnectionInfo | undefined) =>
-    account.method === (active?.type === "credential" ? active.method : "key")
 
   /** Applies `change` to the thread's pin. Metadata updates replace the whole object, so each one re-reads it first. */
   const write = (sessionID: string, integrationID: string, change: (current?: string) => string | undefined) => {
@@ -113,7 +108,7 @@ export function createAccounts(ctx: Context): Accounts {
       }
       const account = accounts.find((item) => item.id === credentialID)
       if (!account) throw new Refused(`That ${name} account is no longer saved.`)
-      if (!replaces(account, active))
+      if (!canReplace(integrationID, account, active))
         throw new Refused(
           `"${account.label}" signs in a different way from the default ${name} account, "${label(active)}", so a thread can't switch to it.`,
         )
@@ -130,7 +125,7 @@ export function createAccounts(ctx: Context): Accounts {
         await fallBack(sessionID, integrationID, { id }, "was removed")
         return undefined
       }
-      if (!replaces(connection, active)) {
+      if (!canReplace(integrationID, connection, active)) {
         await fallBack(sessionID, integrationID, connection, "signs in differently from the new default account")
         return undefined
       }

@@ -55,6 +55,20 @@ export const SessionAccountRpc = {
   events: {},
 } as const satisfies Rpc.PortableDefinition
 
+// Integrations with a plugin that sends each request in the format its thread's account needs. opencode-claude-auth does
+// this for Anthropic, where a subscription and an API key differ in more than the token.
+const MIXED_LOGINS = new Set(["anthropic"])
+
+/** Whether a thread can use `account` while OpenCode builds its requests for `active`, the default connection. */
+export function canReplace(
+  integrationID: string,
+  account: CredentialConnection,
+  active: ConnectionInfo | undefined,
+): boolean {
+  if (account.method === (active?.type === "credential" ? active.method : "key")) return true
+  return MIXED_LOGINS.has(integrationID) && account.method !== "external"
+}
+
 export function readPins(metadata: Readonly<Record<string, unknown>> | undefined): Record<string, string> {
   const value = metadata?.[METADATA_KEY]
   if (!value || typeof value !== "object") return {}

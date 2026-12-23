@@ -13,13 +13,13 @@ const work = { type: "credential", id: "cred_work", label: "Work", method: "oaut
 const home = { type: "credential", id: "cred_home", label: "Personal", method: "oauth" } as const
 const api = { type: "credential", id: "cred_api", label: "API", method: "key" } as const
 
-function harness(options: { broken?: string } = {}) {
+function harness(options: { broken?: string; id?: string } = {}) {
   const sessions = new Map<string, FakeSession>([
     ["root", { id: "root", metadata: { other: 1 } }],
     ["child", { id: "child", parentID: "root", metadata: { sessionAccount: { anthropic: "cred_stale" } } }],
   ])
   const integration = {
-    id: "anthropic",
+    id: options.id ?? "anthropic",
     name: "Anthropic",
     connections: [work, home, api] as (typeof work | typeof home | typeof api)[],
   }
@@ -59,8 +59,18 @@ describe("accounts", () => {
   })
 
   test("refuses an account that signs in differently from the default", async () => {
-    const { accounts } = harness()
-    expect(accounts.set("root", "anthropic", "cred_api")).rejects.toBeInstanceOf(Refused)
+    const { accounts } = harness({ id: "openai" })
+    await expect(accounts.set("root", "openai", "cred_api")).rejects.toBeInstanceOf(Refused)
+  })
+
+  test("mixes subscriptions and API keys on Anthropic, whichever is the default", async () => {
+    const { accounts, integration, notices } = harness()
+    await accounts.set("root", "anthropic", "cred_api")
+    expect((await accounts.pinned("root", "anthropic"))?.connection.label).toBe("API")
+    integration.connections = [api, work, home]
+    await accounts.set("root", "anthropic", "cred_home")
+    expect((await accounts.pinned("root", "anthropic"))?.connection.label).toBe("Personal")
+    expect(notices).toHaveLength(0)
   })
 
   test("falls back with one notice on the root when the account is removed", async () => {
@@ -82,10 +92,10 @@ describe("accounts", () => {
   })
 
   test("falls back when the default changes to a different kind of login", async () => {
-    const { accounts, integration, notices } = harness()
-    await accounts.set("root", "anthropic", "cred_home")
+    const { accounts, integration, notices } = harness({ id: "openai" })
+    await accounts.set("root", "openai", "cred_home")
     integration.connections = [api, work, home]
-    expect(await accounts.pinned("root", "anthropic")).toBeUndefined()
+    expect(await accounts.pinned("root", "openai")).toBeUndefined()
     expect(notices).toHaveLength(1)
   })
 
@@ -103,14 +113,17 @@ test("refusal separates a used-up plan from a short rate limit and other failure
   expect(refusal({ type: "provider.rate-limit", retryAfterMs: 20_000 })).toBeUndefined()
   expect(refusal({ type: "provider.quota" })).toBe("is out of usage")
   expect(refusal({ type: "provider.auth" })).toBe("was refused by the provider")
+  expect(refusal({ type: "provider.invalid-request", message: "Your credit balance is too low to access the Anthropic API." })).toBe(
+    "is out of credit",
+  )
   expect(refusal({ type: "provider.internal" })).toBeUndefined()
 })
 
-test("choices lists providers with several accounts, marks the thread's and leaves out other kinds", () => {
+test("choices lists providers with several accounts, marks the thread's and leaves out unusable ones", () => {
   const rows = choices(
     [
       { id: "xai", name: "xAI", connections: [home] },
-      { id: "openai", name: "OpenAI", connections: [work, home] },
+      { id: "openai", name: "OpenAI", connections: [work, home, api] },
       { id: "anthropic", name: "Anthropic", connections: [work, home, api] },
     ],
     { anthropic: "cred_home" },
@@ -120,6 +133,7 @@ test("choices lists providers with several accounts, marks the thread's and leav
     ["Anthropic", "Follow default", undefined],
     ["Anthropic", "Work", undefined],
     ["Anthropic", "Personal", "this thread"],
+    ["Anthropic", "API", undefined],
     ["OpenAI", "Follow default", "this thread"],
     ["OpenAI", "Work", undefined],
     ["OpenAI", "Personal", undefined],
