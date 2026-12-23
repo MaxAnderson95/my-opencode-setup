@@ -32,6 +32,7 @@ Each plugin is a self-contained package directory with its own `package.json`, e
 | [`mcp-lazy/`](plugins/mcp-lazy/README.md) | Model-controlled MCP server enable/disable so only in-use servers cost tool-schema context. Adds `mcp_enable` / `mcp_disable`. | — |
 | [`message-timestamps/`](plugins/message-timestamps/README.md) | Gives the model a clock: stamps every user message with local time (plus idle gap and previous-turn duration when they matter) and selectively stamps slow tool results, without breaking prompt caching. Also shows when the last reply finished in the TUI sidebar. | Optional `OPENCODE_MESSAGE_TIMESTAMP*` env overrides. |
 | [`overage-guard/`](plugins/overage-guard/README.md) | Pauses a session and its subagents when a subscription provider starts billing beyond the plan (Anthropic extra usage, OpenAI Codex credits) and asks, via a native question form, whether to wait for the reset, allow it until then, or stop. One adapter per provider. Multi-file (`lib/` + `bun test`). | Guards OAuth (subscription) connections only. State in `~/.local/state/opencode/overage-guard.json`; needs the managed OpenCode service to show the question. |
+| [`session-account/`](plugins/session-account/README.md) | Runs one thread, with its subagents, on a different saved account of the same provider while other threads keep the default. Adds the `/account` picker and a `switch_account` tool, and falls back to the default account when the pinned one is out of usage. | Two or more saved accounts for a provider. |
 | [`token-refresh/`](plugins/token-refresh/README.md) | Keeps every stored OAuth credential fresh, including inactive accounts, by resolving each one through core on a jittered two-minute schedule. Core does the actual refresh and persistence. | Logs to `~/.local/share/opencode/token-refresh.log`. |
 | `receipt-printer/` | Adds `receipt_printer_print`, which prints a list of blocks (text, left/right rows, rules, QR codes, feeds) on an Epson TM-T88V over USB and returns a text preview, and `receipt_printer_status`, which reports whether the printer is connected and its paper level. Built for todo lists, notes, and ticket or session summaries. | **macOS**; `uv`, Homebrew `libusb`, the printer on USB (`04b8:0202`). |
 
@@ -41,7 +42,7 @@ TUI packages export `./tui` alongside their server entrypoint. OpenCode advertis
 
 | Plugin | Description | Requires |
 |---|---|---|
-| `active-provider-account/` | Shows active credential labels in the sidebar for providers with multiple saved accounts. | — |
+| `active-provider-account/` | Shows the account the current thread uses in the sidebar, for providers with multiple saved accounts. | — |
 | `background-jobs/` | Active background tools and subagents in the current session's sidebar, with elapsed time. | — |
 | `callout/` | Renders the current session's pinned callout in the sidebar (the display half of the `callout` server plugin). | — |
 | `elapsed-timer/` | Live session duration in the prompt footer while a session is working. | — |
