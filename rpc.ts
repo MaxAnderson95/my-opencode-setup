@@ -1,0 +1,64 @@
+import type { ConnectionInfo } from "@opencode/client"
+import type { Rpc } from "@opencode/plugin/rpc"
+
+/** Session metadata key holding a thread's pins: `{ [integrationID]: credentialID }`, on the root session. */
+export const METADATA_KEY = "sessionAccount"
+
+export type CredentialConnection = Extract<ConnectionInfo, { type: "credential" }>
+
+export interface SetInput {
+  sessionID: string
+  integrationID: string
+  /** `null` returns the thread to the default account. */
+  credentialID: string | null
+}
+
+export interface ConnectionInput {
+  sessionID: string
+  integrationID: string
+}
+
+const text = { type: "string" } as const
+
+export const SessionAccountRpc = {
+  id: "session-account",
+  methods: {
+    /** Pins or unpins a thread. Returns the sentence to show the user. */
+    set: {
+      input: {
+        type: "object",
+        properties: {
+          sessionID: text,
+          integrationID: text,
+          credentialID: { anyOf: [text, { type: "null" }] },
+        },
+        required: ["sessionID", "integrationID", "credentialID"],
+        additionalProperties: false,
+      },
+      output: text,
+      errors: { refused: { type: "object" } },
+    },
+    /**
+     * The connection a session's requests use when its thread is pinned, or null when it follows the default.
+     * For plugins that would otherwise read the active connection.
+     */
+    connection: {
+      input: {
+        type: "object",
+        properties: { sessionID: text, integrationID: text },
+        required: ["sessionID", "integrationID"],
+        additionalProperties: false,
+      },
+      output: { anyOf: [{ type: "object" }, { type: "null" }] },
+    },
+  },
+  events: {},
+} as const satisfies Rpc.PortableDefinition
+
+export function readPins(metadata: Readonly<Record<string, unknown>> | undefined): Record<string, string> {
+  const value = metadata?.[METADATA_KEY]
+  if (!value || typeof value !== "object") return {}
+  return Object.fromEntries(
+    Object.entries(value).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
+  )
+}
