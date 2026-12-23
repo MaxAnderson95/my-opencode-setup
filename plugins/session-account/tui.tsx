@@ -1,6 +1,6 @@
 import type { IntegrationInfo } from "@opencode/client"
 import { Plugin } from "@opencode/plugin/tui"
-import { readPins, SessionAccountRpc, type CredentialConnection, type SetInput } from "./rpc.ts"
+import { canReplace, readPins, SessionAccountRpc, type CredentialConnection, type SetInput } from "./rpc.ts"
 
 export interface Choice {
   title: string
@@ -12,8 +12,7 @@ export interface Choice {
 }
 
 /**
- * Picker rows for every provider with at least two accounts that sign in the same way as the default one, the
- * current model's provider first.
+ * Picker rows for every provider with at least two accounts a thread can use, the current model's provider first.
  */
 export function choices(
   integrations: readonly Pick<IntegrationInfo, "id" | "name" | "connections">[],
@@ -25,9 +24,8 @@ export function choices(
     .flatMap((integration) => {
       // The host lists the default connection first.
       const active = integration.connections[0]
-      const kind = active?.type === "credential" ? active.method : "key"
       const accounts = integration.connections.filter(
-        (item): item is CredentialConnection => item.type === "credential" && item.method === kind,
+        (item): item is CredentialConnection => item.type === "credential" && canReplace(integration.id, item, active),
       )
       if (accounts.length < 2) return []
       const pinned = accounts.find((item) => item.id === pins[integration.id])

@@ -28,10 +28,14 @@ const REFUSED = new Set([
 // Per-minute limits clear within a minute. A longer wait is a used-up plan window.
 const LONGEST_RATE_LIMIT_MS = 60_000
 
+// Anthropic reports an API key without credit as an ordinary invalid request.
+const OUT_OF_CREDIT = /credit balance is too low/i
+
 /** Why a failure means the account can't serve requests, or undefined when it is some other failure. */
-export function refusal(error: { type: string; retryAfterMs?: number }): string | undefined {
+export function refusal(error: { type: string; message?: string; retryAfterMs?: number }): string | undefined {
   if (error.type === "provider.auth") return "was refused by the provider"
   if (REFUSED.has(error.type)) return "is out of usage"
+  if (error.message && OUT_OF_CREDIT.test(error.message)) return "is out of credit"
   if (error.type === "provider.rate-limit" && (error.retryAfterMs ?? 0) > LONGEST_RATE_LIMIT_MS)
     return "is out of usage"
 }

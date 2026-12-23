@@ -15,7 +15,8 @@ If the pinned account is removed, can't sign in, or runs out of usage, the threa
 
 ## Limits
 
-- Both accounts must sign in the same way: subscription to subscription, or API key to API key.
+- Both accounts must sign in the same way: subscription to subscription, or API key to API key. Anthropic is the exception when `opencode-claude-auth` is installed, which sends each request in the format its account needs, so a thread can use an API key while the default account is a subscription, and the other way round.
+- While the default Anthropic account is a subscription, OpenCode shows no cost for any Claude thread, including one that uses an API key and is billed for it.
 - Providers that sign requests instead of sending a token, such as Amazon Bedrock, can't be switched. The thread falls back to the default account with a notice.
 - The model list and model settings still come from the default account.
 - Only a thread's own model requests are switched. Image and video generation use the default account.
@@ -23,7 +24,7 @@ If the pinned account is removed, can't sign in, or runs out of usage, the threa
 
 ## How it works
 
-OpenCode picks a credential per provider and gives plugins no way to choose one per session. The plugin rewrites each outgoing request instead: it finds the default account's token and saved account identifiers in the headers and URL and replaces them with the pinned account's (`swap.ts`). There is no provider-specific code. It covers HTTP requests and the WebSocket connection OpenAI uses.
+OpenCode picks a credential per provider and gives plugins no way to choose one per session. The plugin rewrites each outgoing request instead: it finds the default account's token and saved account identifiers in the headers and URL and replaces them with the pinned account's (`swap.ts`). The swap has no provider-specific code. `canReplace` in `rpc.ts` lists the providers that can mix subscriptions and API keys. It covers HTTP requests and the WebSocket connection OpenAI uses.
 
 Pins are stored in the root session's metadata as `sessionAccount: { [integrationID]: credentialID }`.
 
