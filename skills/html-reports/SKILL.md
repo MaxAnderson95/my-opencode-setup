@@ -1,6 +1,6 @@
 ---
 name: html-reports
-description: Write self-contained HTML reports and artifacts in the user's AgentDrop v3 visual design, including status and incident reports, implementation plans, PR reviews, code and research explainers, slide decks, design explorations, and small interactive editors. Use when the user asks for an HTML report, artifact, page, or writeup, or when a rich readable document would serve better than markdown.
+description: Write self-contained HTML reports in the user's AgentDrop v3 visual design, such as status, incident, plan, PR review, and research reports. Load only when the user's request names both HTML and a report (for example "make an HTML report"). Any other HTML work, including visual explainers, pages, slide decks, and interactive demos, gets its own look without this skill.
 ---
 
 # HTML Reports
