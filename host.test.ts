@@ -159,8 +159,11 @@ it("uses an explicit foreground server instead of another process's managed serv
   const directory = await stateDir("overage-foreground-")
   await writeFile(join(directory, "service.json"), JSON.stringify({ pid: process.pid + 1, url: "http://127.0.0.1:1" }))
   let authorization: string | undefined
-  const server = createServer((request, response) => {
+  let form = ""
+  const server = createServer(async (request, response) => {
     authorization = request.headers.authorization
+    form = ""
+    for await (const chunk of request) form += chunk
     response.setHeader("content-type", "application/json")
     response.end(JSON.stringify({ data: {} }))
   })
@@ -179,4 +182,14 @@ it("uses an explicit foreground server instead of another process's managed serv
     authorization,
     `Basic ${Buffer.from("opencode:foreground-password").toString("base64")}`,
   )
+  assert.match(form, /is billing this session to extra usage/)
+
+  // Nothing has been billed when the guard stops a request first, so the question must not say so.
+  await host.form("root", "question", "anthropic", Date.now() + 60_000, "limit")
+  assert.doesNotMatch(form, /is billing/)
+  assert.match(form, /at least 98% of a limit/)
+  await host.form("root", "question", "anthropic", undefined, "unknown")
+  assert.doesNotMatch(form, /is billing/)
+  assert.match(form, /could not be read/)
+  assert.match(form, /Permission lasts five minutes/)
 })

@@ -1,13 +1,18 @@
 import { randomUUID } from "node:crypto"
+import { UsageLedger, type Limit, type Usage } from "./usage.ts"
 
 export const RESUME = "resume"
 export const ALLOW = "allow"
 export const STOP = "stop"
 
-/** A guarded subscription credential, keyed by the provider that owns it. */
+/** The credential a request uses, keyed by the provider that owns it. */
 export interface Account {
   provider: string
   id: string
+  /** An API key or environment credential. Its requests are never held, and moving to one releases a family. */
+  exempt?: true
+  /** Asks the provider how full the account is. Set when the guard can stop requests before they are billed. */
+  usage?(): Promise<Usage>
 }
 
 /**
@@ -15,10 +20,12 @@ export interface Account {
  * response was billed beyond the subscription, false when the provider
  * confirmed subscription usage, and undefined when the response carries no
  * usable signal. `reset` is the epoch-millisecond time the allowance renews.
+ * `usage` is how full the account is, when the response says.
  */
 export interface Reading {
   using?: boolean
   reset?: number
+  usage?: Usage
 }
 
 export interface SavedGate {
@@ -28,6 +35,10 @@ export interface SavedGate {
   reset?: number
   allowedUntil?: number
   form?: string
+  /** Why the gate closed before a request was sent. Unset when a response reported paid usage. */
+  prevented?: Limit["reason"]
+  /** The model of the request that was held. */
+  model?: string
 }
 
 export interface GuardHost {
@@ -36,7 +47,7 @@ export interface GuardHost {
   session(id: string): Promise<{ id: string; parentID?: string }>
   children(id: string): Promise<string[]>
   interrupt(id: string): Promise<void>
-  form(root: string, id: string, provider: string, reset?: number): Promise<void>
+  form(root: string, id: string, provider: string, reset?: number, prevented?: Limit["reason"]): Promise<void>
   state(
     root: string,
     id: string,
@@ -74,6 +85,8 @@ const stopped = (gate: Gate) => new Error(`Session stopped at the ${gate.provide
  * One gate per session family, shared by every location in the server process.
  * Whichever guarded provider first reports overage owns the family's question;
  * every request in the family, on any provider, waits while the gate is closed.
+ * What is known about an account's usage comes from the ledger, which all
+ * families share, so one family's responses close the gate for the others.
  */
 export class OverageGuard {
   private gates = new Map<string, Gate>()
@@ -85,6 +98,7 @@ export class OverageGuard {
   private now: () => number
   private probeTimeout: number
   private pollInterval: number
+  private usage: UsageLedger
 
   private report(error: unknown) {
     try {
@@ -92,11 +106,18 @@ export class OverageGuard {
     } catch {}
   }
 
-  constructor(host: GuardHost, now = Date.now, probeTimeout = 60_000, pollInterval = 5_000) {
+  constructor(
+    host: GuardHost,
+    now = Date.now,
+    probeTimeout = 60_000,
+    pollInterval = 5_000,
+    usage = new UsageLedger(now),
+  ) {
     this.host = host
     this.now = now
     this.probeTimeout = probeTimeout
     this.pollInterval = pollInterval
+    this.usage = usage
     this.ready = host.load().then(async (saved) => {
       const active = saved.filter((item) => item.reset === undefined || item.reset > this.now())
       for (const item of active) {
@@ -144,13 +165,15 @@ export class OverageGuard {
   private persist(): Promise<void> {
     const saved = [...this.gates.values()]
       .filter((gate) => gate.phase !== "open")
-      .map(({ root, provider, account, reset, allowedUntil, form }) => ({
+      .map(({ root, provider, account, reset, allowedUntil, form, prevented, model }) => ({
         root,
         provider,
         account,
         reset,
         allowedUntil,
         form,
+        prevented,
+        model,
       }))
     // A failed write must not prevent a later stop from being persisted.
     this.writes = this.writes.catch(() => {}).then(() => this.host.save(saved))
@@ -165,16 +188,22 @@ export class OverageGuard {
   private async expire(gate: Gate): Promise<boolean> {
     if (gate.phase !== "blocked" && gate.phase !== "waiting") return false
     if (gate.reset === undefined || gate.reset > this.now()) return false
+    await this.reopen(gate)
+    return true
+  }
+
+  private async reopen(gate: Gate): Promise<void> {
     const form = gate.form
     clearTimeout(gate.timer)
     gate.phase = "open"
     gate.epoch++
     gate.reset = undefined
+    gate.allowedUntil = undefined
+    gate.prevented = undefined
     gate.form = undefined
     await this.persist()
     this.wake(gate)
     if (form) void this.host.cancel(gate.root, form).catch((error) => this.report(error))
-    return true
   }
 
   private async question(gate: Gate): Promise<void> {
@@ -192,7 +221,9 @@ export class OverageGuard {
       const id = `frm_${randomUUID().replaceAll("-", "")}`
       gate.form = id
       await this.persist()
-      await this.host.form(gate.root, id, gate.provider, gate.reset)
+      await this.host.form(gate.root, id, gate.provider, gate.reset, gate.prevented)
+      // The gate can reopen while the form is being created, which leaves nothing to ask.
+      if (gate.form !== id) return this.host.cancel(gate.root, id)
       // Reconcile an answer delivered between create and event subscription.
       const state = await this.host.state(gate.root, id)
       if (state && state.status !== "pending") await this.answer(id, state)
@@ -206,12 +237,14 @@ export class OverageGuard {
    * Waits until the session's family may send a request. Pass `resolve` only
    * for requests whose response will be handed back through `observe`; it
    * returns the active guarded account and is re-read while the request waits,
-   * so switching accounts releases a paused family.
+   * so switching accounts releases a paused family. An account with `usage` is
+   * checked before every request, and `model` selects the limits that apply.
    */
   async before(
     session: string,
     resolve?: () => Promise<Account | undefined>,
     signal?: AbortSignal,
+    model = "",
   ): Promise<Ticket> {
     await this.ready
     const root = await this.root(session)
@@ -234,28 +267,35 @@ export class OverageGuard {
       // state: a decision about one account never carries to another.
       if (account && gate.account && account.provider === gate.provider && account.id !== gate.account) {
         gate.account = account.id
-        gate.epoch++
-        gate.phase = "open"
-        gate.reset = undefined
-        gate.allowedUntil = undefined
-        clearTimeout(gate.timer)
-        const form = gate.form
-        gate.form = undefined
-        await this.persist()
-        if (form) await this.host.cancel(root, form)
-        this.wake(gate)
+        await this.reopen(gate)
       }
       await this.expire(gate)
       if (gate.stopping) {
         await gate.stopping
         throw stopped(gate)
       }
+      if (account?.exempt) return { root, epoch: gate.epoch, session }
       if (gate.phase === "allowed" && (gate.allowedUntil ?? 0) <= this.now()) {
         gate.phase = "blocked"
         gate.allowedUntil = undefined
         gate.epoch++
         this.atReset(gate)
         await this.persist()
+      }
+      const sending = gate.phase === "open" || gate.phase === "checking"
+      const held = gate.prevented && gate.phase !== "allowed" && account?.id === gate.account
+      if (account?.usage && (sending || held)) {
+        const epoch = gate.epoch
+        const limit = await this.usage.limit({ ...account, usage: account.usage }, sending ? model : (gate.model ?? model))
+        if (gate.epoch !== epoch) continue
+        if (sending && limit) {
+          gate.provider = account.provider
+          gate.account = account.id
+          gate.model = model
+          gate.prevented = limit.reason
+          gate.reset = limit.reset
+          await this.shut(gate)
+        } else if (held && !limit) await this.reopen(gate)
       }
       const ticket: Ticket = { root, epoch: gate.epoch, session, account }
       if (gate.phase === "open" || gate.phase === "allowed") return ticket
@@ -264,7 +304,15 @@ export class OverageGuard {
         return ticket
       }
       if (gate.phase === "blocked") {
-        await this.question(gate)
+        try {
+          await this.question(gate)
+        } catch (error) {
+          if (!gate.prevented) throw error
+          // Nothing was sent, so the request can wait for room or another account without a visible question.
+          this.report(error)
+          gate.form = undefined
+          if (gate.phase === "blocked") gate.phase = "waiting"
+        }
         if (gate.phase !== "blocked") continue
         if (!gate.form) throw stopped(gate)
       }
@@ -299,6 +347,7 @@ export class OverageGuard {
 
   async observe(ticket: Ticket, reading: Reading): Promise<void> {
     await this.ready
+    if (ticket.account && reading.usage) this.usage.record(ticket.account, reading.usage)
     const gate = this.gates.get(ticket.root)
     if (!gate || gate.epoch !== ticket.epoch || !ticket.account || this.closed) return
     const using = reading.using === true
@@ -320,16 +369,21 @@ export class OverageGuard {
       gate.reset = reading.reset
     gate.provider = ticket.account.provider
     gate.account = ticket.account.id
+    gate.prevented = undefined
     await this.block(gate)
   }
 
-  private async block(gate: Gate) {
+  private async shut(gate: Gate) {
     gate.phase = "blocked"
     gate.epoch++
     gate.probe = undefined
     gate.allowedUntil = undefined
     this.atReset(gate)
     await this.persist()
+  }
+
+  private async block(gate: Gate) {
+    await this.shut(gate)
     try {
       await this.question(gate)
     } catch (error) {
@@ -347,8 +401,8 @@ export class OverageGuard {
     if (!gate) return
     gate.form = undefined
     const choice = state.status === "answered" ? state.answer.decision : STOP
-    if (choice === RESUME && gate.reset !== undefined && gate.reset > this.now()) {
-      // Hold every request without asking again; the reset timer reopens the gate.
+    if (choice === RESUME && (gate.prevented || (gate.reset !== undefined && gate.reset > this.now()))) {
+      // Hold every request without asking again; the reset timer or a usage check reopens the gate.
       gate.phase = "waiting"
       gate.epoch++
       this.atReset(gate)

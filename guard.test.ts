@@ -1,20 +1,26 @@
 import assert from "node:assert/strict"
 import { describe, it } from "bun:test"
 import { ALLOW, OverageGuard, RESUME, STOP, type Account, type GuardHost, type SavedGate } from "./lib/guard.ts"
+import { UsageLedger, type Usage } from "./lib/usage.ts"
 
 const A: Account = { provider: "anthropic", id: "account" }
 const B: Account = { provider: "anthropic", id: "other" }
 const CODEX: Account = { provider: "openai", id: "codex" }
 const active = (account: Account) => async () => account
 
-function fixture(saved: SavedGate[] = [], probeTimeout = 60_000, pollInterval = 5_000) {
-  let clock = 1_000_000
+function fixture(
+  saved: SavedGate[] = [],
+  probeTimeout = 60_000,
+  pollInterval = 5_000,
+  clock = { now: 1_000_000 },
+  ledger = new UsageLedger(() => clock.now),
+) {
   let stored = structuredClone(saved)
   const forms = new Map<
     string,
     { status: "pending" } | { status: "cancelled" } | { status: "answered"; answer: Record<string, unknown> }
   >()
-  const created: { id: string; provider: string }[] = []
+  const created: { id: string; provider: string; prevented?: string }[] = []
   const interrupted: string[] = []
   const parents: Record<string, string> = { child: "root", sibling: "root", grandchild: "child" }
   const host: GuardHost = {
@@ -27,9 +33,9 @@ function fixture(saved: SavedGate[] = [], probeTimeout = 60_000, pollInterval = 
     interrupt: async (id) => {
       interrupted.push(id)
     },
-    form: async (root, id, provider) => {
-      assert.equal(root, "root")
-      created.push({ id, provider })
+    form: async (root, id, provider, _reset, prevented) => {
+      assert.ok(root === "root" || root === "elsewhere")
+      created.push({ id, provider, prevented })
       forms.set(id, { status: "pending" })
     },
     state: async (_root, id) => forms.get(id),
@@ -40,7 +46,7 @@ function fixture(saved: SavedGate[] = [], probeTimeout = 60_000, pollInterval = 
       throw error
     },
   }
-  const guard = new OverageGuard(host, () => clock, probeTimeout, pollInterval)
+  const guard = new OverageGuard(host, () => clock.now, probeTimeout, pollInterval, ledger)
   const answer = async (choice: string) => {
     const id = created.at(-1)!.id
     const reply = { decision: choice }
@@ -56,7 +62,7 @@ function fixture(saved: SavedGate[] = [], probeTimeout = 60_000, pollInterval = 
     answer,
     saved: () => stored,
     advance: (ms: number) => {
-      clock += ms
+      clock.now += ms
     },
   }
 }
@@ -376,6 +382,255 @@ describe("session-family overage guard", () => {
     })
     await pending
     assert.equal(f.forms.get(f.created[0]!.id)?.status, "cancelled")
+    await f.guard.close()
+  })
+})
+
+describe("prevention before a request is billed", () => {
+  const RESET = 5_000_000
+  const at = (used: number, extra = true, model?: string): Usage => ({
+    extra,
+    windows: [{ id: "5h", used, reset: RESET, model }],
+  })
+
+  /** An account whose usage endpoint answers with `usage`, or fails while it is undefined. */
+  function metered(id: string, usage?: Usage) {
+    const account = {
+      provider: "anthropic",
+      id,
+      answer: usage,
+      reads: 0,
+      usage: async () => {
+        account.reads++
+        if (!account.answer) throw new Error("usage endpoint unavailable")
+        return account.answer
+      },
+    }
+    return account
+  }
+
+  /** Whether a request is sent now, without waiting for an answer to the question. */
+  async function outcome(request: Promise<unknown>) {
+    let sent = false
+    void request.then(
+      () => (sent = true),
+      () => {},
+    )
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    return sent ? "sent" : "held"
+  }
+
+  it("sends at 97% and holds at 98%, in every window", async () => {
+    const cases = ["5h", "7d", "7d_oi/claude-fable-5-2"].flatMap(
+      (id) => [[id, 0.97, "sent"], [id, 0.98, "held"]] as const,
+    )
+    for (const [id, used, expected] of cases) {
+      const f = fixture()
+      const work = metered("work", at(0.2))
+      const ticket = await f.guard.before("root", active(work))
+      await f.guard.observe(ticket, { using: false, usage: { extra: true, windows: [{ id, used, reset: RESET }] } })
+      assert.equal(f.created.length, 0)
+      assert.equal(await outcome(f.guard.before("child", active(work))), expected)
+      assert.equal(f.created[0]?.prevented, expected === "held" ? "limit" : undefined)
+      assert.equal(work.reads, 1)
+      await f.guard.close()
+    }
+  })
+
+  it("stops a second family, in another guard, without it sending anything", async () => {
+    const clock = { now: 1_000_000 }
+    const ledger = new UsageLedger(() => clock.now)
+    const one = fixture([], 60_000, 5_000, clock, ledger)
+    const two = fixture([], 60_000, 5_000, clock, ledger)
+    const work = metered("work", at(0.5))
+    await one.guard.observe(await one.guard.before("root", active(work)), { using: false, usage: at(0.99) })
+    assert.equal(await outcome(two.guard.before("elsewhere", active(work))), "held")
+    assert.equal(work.reads, 1)
+    assert.equal(two.created[0]!.prevented, "limit")
+    await one.guard.close()
+    await two.guard.close()
+  })
+
+  it("holds the very first request when the account is already full", async () => {
+    const f = fixture()
+    const work = metered("work", at(1))
+    const requests = ["root", "child", "sibling"].map((id) => outcome(f.guard.before(id, active(work))))
+    assert.deepEqual(await Promise.all(requests), ["held", "held", "held"])
+    assert.equal(work.reads, 1)
+    assert.equal(f.created.length, 1)
+    assert.equal(f.interrupted.length, 0)
+    await f.guard.close()
+  })
+
+  it("never holds an account with extra usage off, once that is known", async () => {
+    const f = fixture()
+    const personal = metered("personal", at(1, false))
+    const ticket = await f.guard.before("root", active(personal))
+    await f.guard.observe(ticket, { usage: { windows: at(1).windows } })
+    personal.answer = undefined
+    f.advance(2 * 60 * 60_000)
+    assert.equal(await outcome(f.guard.before("root", active(personal))), "sent")
+    assert.equal(personal.reads, 2)
+    // Someone turns extra usage on: the next response says so.
+    await f.guard.observe(ticket, { using: false, usage: { extra: true, windows: [{ id: "7d", used: 0.99, reset: 9e9 }] } })
+    assert.equal(await outcome(f.guard.before("root", active(personal))), "held")
+    await f.guard.close()
+  })
+
+  it("never holds an API key, and releases a family that moves to one", async () => {
+    const f = fixture([], 60_000, 10)
+    const work = metered("work", at(1))
+    const key: Account = { provider: "anthropic", id: "key", exempt: true }
+    let current: Account = work
+    const pending = f.guard.before("root", async () => current)
+    assert.equal(await outcome(pending), "held")
+    current = key
+    assert.equal((await pending).account, undefined)
+    assert.equal(f.forms.get(f.created[0]!.id)?.status, "cancelled")
+    assert.equal(await outcome(f.guard.before("child", active(key))), "sent")
+    // A gate another provider closed does not hold it either.
+    await f.guard.observe(await f.guard.before("root", active(CODEX)), using)
+    assert.equal(await outcome(f.guard.before("child", active(key))), "sent")
+    await f.guard.close()
+  })
+
+  it("continues without an answer when the thread moves to an account with room", async () => {
+    const f = fixture([], 60_000, 10)
+    const work = metered("work", at(0.99))
+    const personal = metered("personal", at(0.1, false))
+    let current: Account = work
+    const pending = f.guard.before("root", async () => current)
+    assert.equal(await outcome(pending), "held")
+    current = personal
+    assert.equal((await pending).account?.id, "personal")
+    assert.equal(f.forms.get(f.created[0]!.id)?.status, "cancelled")
+    assert.deepEqual(f.saved(), [])
+    assert.equal(f.interrupted.length, 0)
+    await f.guard.close()
+  })
+
+  it("releases at the latest reset of the full windows", async () => {
+    const f = fixture([], 60_000, 10)
+    const work = metered("work", {
+      extra: true,
+      windows: [
+        { id: "5h", used: 0.99, reset: RESET },
+        { id: "7d", used: 0.98, reset: 2 * RESET },
+      ],
+    })
+    const pending = f.guard.before("root", active(work))
+    assert.equal(await outcome(pending), "held")
+    f.advance(RESET)
+    assert.equal(await outcome(pending), "held")
+    f.advance(RESET)
+    await pending
+    assert.equal(f.forms.get(f.created[0]!.id)?.status, "cancelled")
+    await f.guard.close()
+  })
+
+  it("holds while usage cannot be read, and continues by itself once it can", async () => {
+    const f = fixture([], 60_000, 10)
+    const work = metered("work")
+    const pending = f.guard.before("root", active(work))
+    assert.equal(await outcome(pending), "held")
+    assert.equal(f.created[0]!.prevented, "unknown")
+    assert.equal(work.reads, 1)
+    work.answer = at(0.3)
+    assert.equal(await outcome(pending), "held")
+    f.advance(60_000)
+    await pending
+    assert.equal(work.reads, 2)
+    await f.guard.close()
+  })
+
+  it("keeps holding when Resume is chosen while usage is unknown", async () => {
+    const f = fixture([], 60_000, 10)
+    const work = metered("work")
+    const pending = f.guard.before("root", active(work))
+    assert.equal(await outcome(pending), "held")
+    await f.answer(RESUME)
+    assert.equal(await outcome(pending), "held")
+    assert.equal(f.created.length, 1)
+    await f.guard.close()
+    await assert.rejects(pending, /unloaded/)
+  })
+
+  it("reads again only when an old reading could have reached the limit", async () => {
+    const f = fixture()
+    const work = metered("work", at(0.5))
+    await f.guard.before("root", active(work))
+    f.advance(7 * 60_000)
+    await f.guard.before("root", active(work))
+    assert.equal(work.reads, 1)
+    f.advance(2 * 60_000)
+    work.answer = at(1)
+    assert.equal(await outcome(f.guard.before("root", active(work))), "held")
+    assert.equal(work.reads, 2)
+    await f.guard.close()
+  })
+
+  it("lets only the usage endpoint lower a reading, and rechecks a full account", async () => {
+    const f = fixture([], 60_000, 10)
+    const work = metered("work", at(0.5))
+    const ticket = await f.guard.before("root", active(work))
+    await f.guard.observe(ticket, { using: false, usage: at(0.99) })
+    await f.guard.observe(ticket, { using: false, usage: at(0.1) })
+    const pending = f.guard.before("root", active(work))
+    assert.equal(await outcome(pending), "held")
+    work.answer = at(0)
+    f.advance(5 * 60_000)
+    await pending
+    assert.equal(work.reads, 2)
+    await f.guard.close()
+  })
+
+  it("holds only the model whose own limit is full", async () => {
+    const f = fixture()
+    const work = metered("work", at(0.99, true, "fable"))
+    work.answer!.windows.push({ id: "7d", used: 0.1, reset: RESET })
+    const request = (session: string, model: string) => f.guard.before(session, active(work), undefined, model)
+    assert.equal(await outcome(request("elsewhere", "claude-opus-5-6")), "sent")
+    assert.equal(await outcome(request("root", "claude-fable-5-2")), "held")
+    await f.guard.close()
+  })
+
+  it("sends after Allow until the reset, then checks again instead of asking", async () => {
+    const f = fixture()
+    const work = metered("work", at(0.99))
+    const pending = f.guard.before("root", active(work))
+    assert.equal(await outcome(pending), "held")
+    await f.answer(ALLOW)
+    await f.guard.observe(await pending, { using: true, reset: RESET, usage: at(1) })
+    await f.guard.before("child", active(work))
+    assert.equal(f.created.length, 1)
+    f.advance(RESET)
+    assert.equal(await outcome(f.guard.before("child", active(work))), "sent")
+    assert.equal(f.created.length, 1)
+    await f.guard.close()
+  })
+
+  it("waits quietly, rather than failing the thread, when the question cannot be shown", async () => {
+    const f = fixture([], 60_000, 10)
+    f.host.form = async () => {
+      throw new Error("form API unavailable")
+    }
+    const work = metered("work", at(0.99))
+    let current: Account = work
+    const pending = f.guard.before("root", async () => current)
+    assert.equal(await outcome(pending), "held")
+    assert.equal(f.interrupted.length, 0)
+    current = metered("personal", at(0.1, false))
+    await pending
+    await f.guard.close()
+  })
+
+  it("rechecks a held family after a restart instead of asking again", async () => {
+    const f = fixture([
+      { root: "root", provider: "anthropic", account: "work", prevented: "limit", form: "frm_lost", reset: RESET },
+    ])
+    await f.guard.before("root", active(metered("work", at(0.2))))
+    assert.equal(f.created.length, 0)
+    assert.deepEqual(f.saved(), [])
     await f.guard.close()
   })
 })

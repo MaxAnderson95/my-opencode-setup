@@ -4,8 +4,9 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 import type { Adapter } from "./adapters.ts"
 import { ALLOW, RESUME, STOP, type GuardHost, type SavedGate } from "./guard.ts"
+import { STOP_AT } from "./usage.ts"
 
-export const STATE_DIR = join(process.env.XDG_STATE_HOME ?? join(homedir(), ".local", "state"), "opencode")
+const stateDirectory = () => join(process.env.XDG_STATE_HOME ?? join(homedir(), ".local", "state"), "opencode")
 
 export interface ServerConnection {
   url: string
@@ -53,7 +54,7 @@ export function createHost(
   log: (message: string) => void,
   options: HostOptions = {},
 ): GuardHost {
-  const directory = options.directory ?? STATE_DIR
+  const directory = options.directory ?? stateDirectory()
   const file = join(directory, "overage-guard.json")
 
   async function request(method: string, path: string, body?: unknown) {
@@ -138,7 +139,7 @@ export function createHost(
     async interrupt(id) {
       await request("POST", `/api/session/${encodeURIComponent(id)}/interrupt`, { continue: false })
     },
-    async form(root, id, provider, reset) {
+    async form(root, id, provider, reset, prevented) {
       const adapter = adapters.find((item) => item.providerID === provider)
       const name = adapter?.name ?? provider
       const term = adapter?.term ?? "paid usage"
@@ -146,6 +147,17 @@ export function createHost(
         reset && reset > Date.now()
           ? ` Permission expires at ${new Date(reset).toISOString()}.`
           : " Permission lasts five minutes because no future reset time is available."
+      const cause = {
+        limit: `This account has used at least ${STOP_AT * 100}% of a limit, and ${name} would bill ${term} past it. The guard paused this session and its subagents before sending the next request.`,
+        unknown: `This account's usage could not be read, so the next request might be billed to ${term}. The guard paused this session and its subagents before sending it.`,
+        billed: `${name} is billing this session to ${term} beyond the subscription. New model requests for this session and its subagents are paused.`,
+      }[prevented ?? "billed"]
+      const release = prevented ? " They continue on their own when there is room or the session moves to another account." : ""
+      const resume = prevented
+        ? "Keep requests paused until there is room, without asking again."
+        : reset && reset > Date.now()
+          ? `Keep requests paused until ${name}'s reported reset time.`
+          : `Try one waiting ${name} request; release the others only after subscription usage is confirmed.`
       const response = await request("POST", `/api/session/${encodeURIComponent(root)}/form`, {
         id,
         title: `${name} ${term}`,
@@ -157,16 +169,12 @@ export function createHost(
             required: true,
             custom: false,
             title: `${name} ${term}`,
-            description:
-              `${name} is billing this session to ${term} beyond the subscription. New model requests for this session and its subagents are paused. Leave this question unanswered to keep waiting.` +
-              until,
+            description: `${cause}${release} Leave this question unanswered to keep waiting.${until}`,
             options: [
               {
                 value: RESUME,
                 label: "Resume after reset",
-                description: reset && reset > Date.now()
-                  ? `Keep requests paused until ${name}'s reported reset time.`
-                  : `Try one waiting ${name} request; release the others only after subscription usage is confirmed.`,
+                description: resume,
               },
               {
                 value: ALLOW,
