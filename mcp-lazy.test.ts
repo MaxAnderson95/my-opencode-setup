@@ -4,7 +4,9 @@ import type { MCPEditor } from "@opencode/plugin/promise/mcp"
 import type { ToolEditor, Info } from "@opencode/plugin/promise/tool"
 import plugin from "./mcp-lazy"
 
-async function location(disabled = true, registerTools = true) {
+let locations = 0
+
+async function location(disabled = true, registerTools = true, directory = `/test/${++locations}`) {
   const source = { type: "remote" as const, url: "https://example.com/mcp", disabled }
   let current = { ...source }
   let mcpTransform: (editor: MCPEditor) => void = () => {}
@@ -42,7 +44,7 @@ async function location(disabled = true, registerTools = true) {
     setTimeout(rebuildTools, 10)
   }
   await plugin.setup({
-    location: { directory: "/test" },
+    location: { directory },
     mcp: {
       transform: async (callback: typeof mcpTransform) => {
         mcpTransform = callback
@@ -64,6 +66,7 @@ async function location(disabled = true, registerTools = true) {
   return {
     source,
     reload,
+    enabled: () => !current.disabled,
     async run(active: boolean) {
       const tool = tools.get(active ? "mcp_enable" : "mcp_disable")!
       return tool.execute({ servers: ["docs"] }, {} as Parameters<Info["execute"]>[1])
@@ -91,4 +94,10 @@ test("separate locations keep independent protection and recompute it on config 
 test("connected without registered tools does not report readiness", async () => {
   const instance = await location(true, false)
   expect((await instance.run(true)).content).toContain("Tool readiness is unverified")
+})
+
+test("a server that was turned on stays on when OpenCode sets the plugin up again", async () => {
+  await (await location(true, true, "/test/reloaded")).run(true)
+  expect((await location(true, true, "/test/reloaded")).enabled()).toBe(true)
+  expect((await location()).enabled()).toBe(false)
 })
