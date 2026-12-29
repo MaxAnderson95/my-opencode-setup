@@ -16,7 +16,7 @@ A command that needs more raises the limit first. The change lasts until the thr
 echo 12G > "$THREAD_MEMORY_LIMIT" && COMMAND
 ```
 
-The plugin adds both facts to the shell tool's description. A subagent is its own thread with its own limit, so its runaway cannot kill its parent's or siblings' commands.
+The plugin adds both facts to the shell tool's description, and tells agents not to use `systemd-run`, which starts a command outside these limits. A subagent is its own thread with its own limit, so its runaway cannot kill its parent's or siblings' commands.
 
 ## How it works
 
