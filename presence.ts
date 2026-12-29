@@ -331,10 +331,8 @@ export default Plugin.define({
           "Check whether the user is physically at their Mac right now, to decide where to put something that needs their attention. " +
           "Returns atComputer (boolean) with a confidence level, the reason, and the underlying signals: keyboard/mouse idle time, " +
           "screen lock and screensaver state, and whether a phone on the tailnet holds a live connection to this Mac. " +
-          "atComputer false means send it to their phone instead (e.g. a Hark notification or approval prompt) rather than writing it " +
-          "only into the session; atComputer true means they are looking at the screen, so answer in the session and do not push. " +
-          "Use before sending a phone notification, before blocking on an approval or question in a long-running task, and when " +
-          "deciding whether to wait for a reply or keep working.",
+          "atComputer true means they are looking at the screen. Use before doing something only a person at the Mac would notice, " +
+          "such as playing audio, and when deciding whether to wait for a reply or keep working.",
         input: { type: "object", properties: {}, additionalProperties: false },
         // Keep the tool directly exposed under its exact name; routed through
         // CodeMode it would no longer be callable the way agents and skills
