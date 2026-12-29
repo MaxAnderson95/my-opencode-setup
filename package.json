@@ -1,0 +1,10 @@
+{
+  "$schema": "https://json.schemastore.org/package.json",
+  "name": "oc-plugin-thread-limits",
+  "version": "0.1.0",
+  "type": "module",
+  "private": true,
+  "exports": { "./server": "./thread-limits.ts" },
+  "engines": { "opencode": ">=2.6.7" },
+  "dependencies": { "@opencode/plugin": "2.6.7" }
+}

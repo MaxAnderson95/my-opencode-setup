@@ -1,0 +1,2 @@
+os: [linux]
+reason: Limits commands with systemd user units and cgroup v2, which exist only on Linux; registers nothing elsewhere.
