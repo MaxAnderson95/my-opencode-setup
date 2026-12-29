@@ -4,7 +4,7 @@ import { homedir } from "node:os"
 import path from "node:path"
 
 const LIMIT_GB = 8
-const NOTE = `Each thread's commands share ${LIMIT_GB} GB of memory, and the kernel kills a command that goes over. Use fewer workers for heavy builds and tests. When a command really needs more, start it with \`echo 12G > "$THREAD_MEMORY_LIMIT" && \`, which lasts until the thread's commands end.`
+const NOTE = `Each thread's commands share ${LIMIT_GB} GB of memory, and the kernel kills a command that goes over. Use fewer workers for heavy builds and tests. When a command really needs more, start it with \`echo 12G > "$THREAD_MEMORY_LIMIT" && \`, which lasts until the thread's commands end. Don't wrap commands in \`systemd-run\`; it takes them out of this limit.`
 
 export default Plugin.define({
   id: "thread-limits",
