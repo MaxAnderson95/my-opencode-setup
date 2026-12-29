@@ -10,12 +10,18 @@ const serversInputSchema = {
   additionalProperties: false,
 } as const
 
+// OpenCode sets this plugin up again whenever it or a plugin listed before it changes. Toggles live
+// outside the instance so that servers a running thread turned on stay on through that.
+const store = globalThis as { mcpLazyToggles?: Map<string, Map<string, boolean>> }
+const toggles = (store.mcpLazyToggles ??= new Map())
+
 export default Plugin.define({
   id: "mcp-lazy",
   async setup(ctx) {
     // Each plugin instance belongs to one Location. Session moves select the
     // destination's instance, including its configuration and toggle state.
-    const enabled = new Map<string, boolean>()
+    const enabled = toggles.get(ctx.location.directory) ?? new Map<string, boolean>()
+    toggles.set(ctx.location.directory, enabled)
     let config: Record<string, McpServerConfig> = {}
     await ctx.mcp.transform((editor) => {
       config = Object.fromEntries(editor.list().map(([name, server]) => [name, { ...server }]))
