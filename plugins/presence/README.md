@@ -1,6 +1,6 @@
 # presence
 
-Exposes one tool, **`is_user_at_computer`**, so the agent can tell whether you are physically at your Mac before deciding where to put something that needs your attention: answer in the session, or push it to your phone.
+Exposes one tool, **`is_user_at_computer`**, so the agent can tell whether you are physically at your Mac before deciding where to put something that needs your attention: answer in the session, or reach you some other way.
 
 macOS only. On any other platform the plugin registers nothing, so it costs no tool-schema context.
 
@@ -99,4 +99,3 @@ All optional environment variables.
 
 - The decision logic is exported as a pure `decide(evidence)` function, so every branch is testable without putting a real Mac into that state.
 - All four collectors run concurrently and each one fails independently.
-- Pairs naturally with the `hark` plugin: when `atComputer` is `false`, a Hark push or approval prompt is the right channel.

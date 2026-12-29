@@ -8,8 +8,7 @@
   "dependencies": {
     "@huggingface/transformers": "^3.7.0",
     "@opencode/plugin": "2.0.14",
-    "jsonc-parser": "3.3.1",
-    "oc-plugin-presence": "file:plugins/presence"
+    "jsonc-parser": "3.3.1"
   },
   "devDependencies": {
     "@opencode/theme": "2.0.14",

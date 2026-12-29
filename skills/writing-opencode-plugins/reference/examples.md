@@ -18,7 +18,6 @@ Paths for Max's monorepo are relative to the linked plugin folder; other paths a
 | Tool the model calls directly | callout: https://github.com/MaxAnderson95/my-opencode-setup/tree/main/plugins/callout | `callout.ts` | Complete tool definition through `tool.transform`; `codemode: false` is an explicit exposure choice. Its file bridge is local-only. |
 | Extend an existing tool's input | question-anything-else: https://github.com/MaxAnderson95/my-opencode-setup/tree/main/plugins/question-anything-else | `anything-else.ts` | Idempotent `execute.before` input edit keeps the built-in question/form path. |
 | React to execution finishing or requesting attention | notifier: https://github.com/mohak34/opencode-notifier/tree/main/src | `src/v2.ts` | Execution/form/permission events, directory plus workspace filtering, bounded replay deduplication, abort-and-await cleanup. |
-| Push notification on events; reuse another plugin | hark: https://github.com/MaxAnderson95/my-opencode-setup/tree/main/plugins/hark | `hark.ts` | Debounce completion, suppress child notices, import declared presence dependency, own the event pump. |
 | Timer in a prompt footer | elapsed-timer: https://github.com/MaxAnderson95/my-opencode-setup/tree/main/plugins/elapsed-timer | `tui.tsx` | Setup owns start times; the mounted footer owns only its busy heartbeat. Check packaged TSX behavior. |
 | Background timer shared across location instances | token-refresh: https://github.com/MaxAnderson95/my-opencode-setup/tree/main/plugins/token-refresh | `lib/loop.ts` | Refcount attached contexts, one timer chain, stop on last detach. This is for a genuinely process-shared resource. |
 | Terminal escape output | ghostty-progress: https://github.com/MaxAnderson95/my-opencode-setup/tree/main/plugins/ghostty-progress | `tui.tsx` | Run terminal effects in the TUI; direct fd output avoids captured `stdout` writes. |
@@ -102,7 +101,7 @@ Local disk bridges in callout and todo assume server and TUI see the same path. 
 
 ### Start subscriptions without blocking setup; abort and await cleanup
 
-Hark and caffeinate own reconnecting Promise consumers. Notifier aborts and awaits its consumer without a plugin-owned retry loop. Browser uses an Effect-scoped consumer. Pick a reconnect policy and a missed-event repair policy explicitly:
+Caffeinate owns a reconnecting Promise consumer. Notifier aborts and awaits its consumer without a plugin-owned retry loop. Browser uses an Effect-scoped consumer. Pick a reconnect policy and a missed-event repair policy explicitly:
 
 ```ts
 import { Plugin } from "@opencode/plugin"
@@ -157,13 +156,11 @@ export default Plugin.define({
 })
 ```
 
-The default is enabled; malformed `enabled` fails setup. Use an existing validator or direct parsing when the plugin has no schema dependency. Options and environment variables are different contracts: Hark reads webhook configuration from the environment; Recall reads a host-wide configuration file.
+The default is enabled; malformed `enabled` fails setup. Use an existing validator or direct parsing when the plugin has no schema dependency. Options, environment variables and host-wide configuration files are different contracts: Recall reads a host-wide file.
 
 ### Import helpers through the other package's public boundary
 
-Hark declares the presence package and dynamically imports its exported `presence` helper. Loading presence as a host plugin is not what makes the helper importable. The helper must ship in the installed dependency.
-
-Hark's manifest contains this verified dependency fragment:
+To reuse another plugin's exported helper, such as `presence` from the presence package, declare that package as a dependency. Loading it as a host plugin is not what makes the helper importable. The helper must ship in the installed dependency:
 
 ```json
 {
@@ -173,7 +170,7 @@ Hark's manifest contains this verified dependency fragment:
 }
 ```
 
-Read `plugins/hark/hark.ts` for the actual import and failure policy. Relative imports stay inside a package; `../presence/presence.ts` cannot work when Hark's standalone package omits that sibling. Dependency imports, RPC calls, and hook load order solve different problems. Claude auth and overage-guard coordinate hook order without importing one another.
+Relative imports stay inside a package; `../presence/presence.ts` cannot work when the importing plugin's standalone package omits that sibling. Dependency imports, RPC calls, and hook load order solve different problems. Claude auth and overage-guard coordinate hook order without importing one another.
 
 ### Fetch outside transforms; reload after captured data changes
 
@@ -345,7 +342,7 @@ Max's local dev and publish workflow: the `my-opencode` skill.
 | --- | --- | --- |
 | Arbitrary permission ask | Promise `PermissionDomain` exposes `list`, `get`, `reply`, and evaluation hooks, with no standalone `ask`. | DCP refuses its unsupported custom ask path. Use the host tool permission pipeline when it fits; never silently perform denied work. Source: `packages/plugin/src/promise/permission.ts`. |
 | Native form creation through server context | Server context has no form domain, and its selected session API omits `form`. Full clients expose `session.form`. | Overage-guard uses authenticated HTTP to its owning server. Its POST creation route matches 2.0.20, but its GET `.../state` and POST `.../cancel` do not match the current GET/DELETE `.../form/:formID` contract. Current GET returns a form detail containing `state`, not a bare state. Do not copy the old paths or response shape. Sources: `packages/plugin/src/promise/plugin.ts`, `packages/plugin/src/promise/session.ts`, `packages/protocol/src/groups/session.ts`, `packages/schema/src/form.ts`. |
-| Full transcript/session enumeration through server context | There is no top-level message domain; the selected session API lacks `list`/`remove`/form methods, but **does include `context` and `wait`**. | Hark accumulates text events; Recall isolates full-history SQLite reads in `source.ts`. Prefer public `session.context` when it meets the requirement. TUI `ctx.client` has a broader generated-client API. |
+| Full transcript/session enumeration through server context | There is no top-level message domain; the selected session API lacks `list`/`remove`/form methods, but **does include `context` and `wait`**. | Recall isolates full-history SQLite reads in `source.ts`. Prefer public `session.context` when it meets the requirement. TUI `ctx.client` has a broader generated-client API. |
 | Per-assistant footer or native form slot | `SlotMap` has neither. `session.composer.top` and `prompt.footer.status` are supported placements. | Message-timestamps uses a sidebar; question-minimize reversibly hides a host renderable using form mode and parent children. Treat its layout lookup as version-coupled. Source: `packages/plugin/src/tui/context.ts`, `packages/tui/src/routes/session/form.tsx`. |
 | Arbitrary sidebar numeric order | Slot claims have relative placement keys and coexist in plugin enable order; there is no numeric order field. | Session-id-badge prepends and todo appends. Neither restores a v1 middle-of-sidebar order. Source: `packages/plugin/src/tui/context.ts`. |
 | Built-in model picker highlighted row/favorite writer | Public `UI.model` exposes the prompt's selected model and variants, not picker highlight or a favorites mutation API. | Model-favorites owns its dialog and edits the core preference document with locking. `ui.model.current()` is public in 2.0.20, so Claude auth's older optional type shim is unnecessary for a 2.0.20-only plugin. |
@@ -379,6 +376,6 @@ This catalog omits unconfirmed current-host claims about Git subdirectory instal
 - OpenCode v2.0.20: `packages/plugin/src/promise/{plugin,session,permission,storage,tool,rpc}.ts`, `packages/plugin/src/effect/plugin.ts`, `packages/plugin/src/options.ts`, `packages/plugin/src/tui/{plugin,context}.ts`; published `@opencode/plugin` declarations for the same entrypoints.
 - Host behavior: `packages/core/src/session/model-request.ts`, `packages/core/src/tool/plugin/question.ts`, `packages/core/src/plugin/{models-dev,verbosity}.ts`, `packages/core/src/plugin/provider/openai.ts`, `packages/plugin-browser/src/{index,connection,rpc,tools}.ts`, `packages/protocol/src/groups/session.ts`, `packages/client/src/promise/generated/client.ts`, `packages/tui/src/plugin/runtime-plugin-support.bun.ts`, `packages/tui/src/context/keymap.tsx`.
 - OpenTUI v0.5.12: `packages/solid/scripts/solid-plugin.ts`.
-- Max's monorepo: `README.md`, each indexed `plugins/<name>/package.json` and implementation, `plugins/hark/{hark,delivery}.ts`, `plugins/token-refresh/lib/loop.ts`, `plugins/callout/state.ts`, `plugins/model-favorites/favorites.ts`, `plugins/overage-guard/{overage-guard.ts,lib/host.ts}`.
+- Max's monorepo: `README.md`, each indexed `plugins/<name>/package.json` and implementation, `plugins/token-refresh/lib/loop.ts`, `plugins/callout/state.ts`, `plugins/model-favorites/favorites.ts`, `plugins/overage-guard/{overage-guard.ts,lib/host.ts}`.
 - Claude auth: `package.json`, `src/{v2,v2-setup,oauth,usage-limit}.ts`, `src/tui.tsx`; Recall: `packages/plugin/src/{index,storage,uploader,source}.ts` and `docs/adr/0001-effect-v4-and-effect-schema.md`.
 - Third-party source reads: notifier `295ae63` (`src/v2.ts`); agent memory `608ff39` (`src/plugin.ts`); model discovery `e2495bf` (`src/v2/catalog.ts`); DCP `f8232fd` (`lib/v2/index.ts`); GPT-Live `v0.1.1` (`src/server/index.ts`, `src/tui/index.ts`); Supermemory `4271adf` (`package.json`, `src/server.ts`, `src/v2/runtime.ts`); Codex usage `2c708e6` (`package.json`, `opencode2.ts`); PTY `9be5126` (`package.json`, `src/v2/{index,tools}.ts`); bee-gee `d4bf68d` (`tui.tsx`). Branch URLs above can move; recheck before copying.
